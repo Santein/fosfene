@@ -28,4 +28,4 @@ def draw(n, scale, path):
 
 
 draw(64, 4, ROOT / "store/icon.png")
-draw(50, 2, ROOT / "packaging/visuals_100.png")
+draw(50, 2, ROOT / "packaging/fosfene_100.png")

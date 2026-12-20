@@ -1,12 +1,12 @@
 {
-  "package_name": "visuals",
-  "version": "1.1.0",
-  "app_name": "Visuals",
-  "bin_name": "visuals",
+  "package_name": "fosfene",
+  "version": "1.4.0",
+  "app_name": "Fosfene",
+  "bin_name": "fosfene",
   "description": "A pocket video synth that follows the music.",
   "store": {
     "summary": "A pocket video synth: play live visuals that move with the music",
-    "description": "Visuals turns the CardputerZero into a small video synth. It draws in real time on the built-in screen, listens to the music in the room through the microphone, and you play it from the keyboard. No internet and no accessories needed.\n\nSCENES\n1 plasma, 2 tunnel, 3 echo (a ring shaped by the sound, with feedback trails), 4 stars, 5 fire, 6 kaleidoscope, 7 blobs, 8 spectrum.\n\nEFFECTS\nHold A strobe, S invert, D mirror, F zoom, G glitch. Hold several to stack them.\n\nMORE KEYS\nP changes palette (five of them). SPACE taps the tempo for when the room is quiet. The arrows or tilting the device move the picture. T turns tilt on and off, M the microphone. Hold BACKSPACE for three seconds to put everything back to normal. H shows the help, ESC quits.\n\nWARNING: the strobe flashes up to three times a second, and other effects can change the picture abruptly. Do not use them near anyone sensitive to flashing light.\n\nPRIVACY: sound is only analysed in memory, never saved or sent. M stops the capture.\n\nTilt needs the built-in motion sensor. Without it, use the arrows.",
+    "description": "Fosfene turns the CardputerZero into a small video synth. It draws in real time on the built-in screen, listens to the music in the room through the microphone, and you play it from the keyboard. No internet and no accessories needed.\n\nSCENES\n1 plasma, 2 tunnel, 3 echo (a ring shaped by the sound, with feedback trails), 4 stars, 5 fire, 6 kaleidoscope, 7 blobs, 8 spectrum, 9 ridges (the sound as a mountain range), 0 aurora.\n\nEFFECTS\nHold A strobe, S invert, D mirror, F zoom, G glitch. With ALT the same keys are trails, pixels, tiles, waves and colour cycle. Hold several to stack them, or press FN with them to leave them on. BACKSPACE turns them all off.\n\nMORE KEYS\nP changes palette (five of them), SHIFT+P makes up random colours. SPACE taps the tempo for when the room is quiet. Z X C V or tilting the device move the picture. T turns tilt on and off, M the microphone. Hold BACKSPACE for three seconds to put everything back to normal. H shows the help, ESC quits.\n\nWARNING: the strobe flashes up to three times a second, and other effects can change the picture abruptly. Do not use them near anyone sensitive to flashing light.\n\nPRIVACY: sound is only analysed in memory, never saved or sent. M stops the capture.\n\nTilt needs the built-in motion sensor. Without it, use Z X C V.",
     "categories": ["Media", "Creative & Office"],
     "screenshots": [
       "store/screenshots/kaleidoscope.png",
@@ -18,9 +18,9 @@
     ],
     "icon": "store/icon.png",
     "license": "GPL-3.0-only",
-    "source_repo": "https://github.com/Santein/visuals",
+    "source_repo": "https://github.com/Santein/fosfene",
     "author": { "github": "Santein", "display_name": "Santein" },
-    "share_code": "VISU",
+    "share_code": "FOSF",
     "permissions": {
       "camera": false,
       "microphone": true,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-/* Visuals: a standalone video synth for the M5Stack CardputerZero.
+/* Fosfene: a standalone video synth for the M5Stack CardputerZero.
  * Draws at 160x85 in 256 colours and doubles it onto /dev/fb0 (320x170 RGB565).
  * The microphone is only analysed, never recorded; M really stops the capture.
  *
@@ -225,15 +225,35 @@ static const uint32_t pal_stop[NPAL][5] = {
     {0x060010, 0x6a00c8, 0x00b060, 0xd8ff1a, 0xffffff},
     {0x000300, 0x003c10, 0x00902c, 0x50ff70, 0xeaffea},
 };
-static void make_palette(int p) {
+static void make_palette(const uint32_t *stop) {
     for (int i = 0; i < 256; i++) {
         int s = i / 64, f = i % 64, c[3];
         for (int k = 0; k < 3; k++) {
-            int a = pal_stop[p][s] >> (16 - 8 * k) & 255, b = pal_stop[p][s + 1] >> (16 - 8 * k) & 255;
+            int a = stop[s] >> (16 - 8 * k) & 255, b = stop[s + 1] >> (16 - 8 * k) & 255;
             c[k] = a + (b - a) * f / 63;
         }
         pal[i] = (c[0] >> 3) << 11 | (c[1] >> 2) << 5 | c[2] >> 3;
     }
+}
+static void random_palette(void) { /* any hues, but always from dark to light so the scenes keep their shape */
+    static const float light[5] = {.015f, .13f, .38f, .70f, .96f};
+    static float hue;
+    uint32_t stop[5];
+    hue += .15f + .7f * rand() / RAND_MAX; /* never close to the last one */
+    for (int i = 0; i < 5; i++) {
+        float h = hue + (i ? (float)rand() / RAND_MAX : 0), c[3], l = 0;
+        for (int k = 0; k < 3; k++) {
+            float d = h + (3 - k) % 3 / 3.0f;
+            c[k] = clampf(fabsf((d - floorf(d)) * 6 - 3) - 1, 0, 1);
+            l += c[k] * (k == 0 ? .30f : k == 1 ? .59f : .11f);
+        }
+        stop[i] = 0;
+        for (int k = 0; k < 3; k++) { /* reach the wanted lightness: darken, or mix with white */
+            float v = l > light[i] ? c[k] * light[i] / l : c[k] + (1 - c[k]) * (light[i] - l) / (1 - l);
+            stop[i] = stop[i] << 8 | (uint32_t)(v * 255);
+        }
+    }
+    make_palette(stop);
 }
 static void make_tables(void) {
     for (int i = 0; i < 256; i++) sn[i] = lrintf(127 * sinf(i * 2 * PI / 256));
@@ -424,27 +444,129 @@ static void scene_spectrum(const Frame *f) {
     }
 }
 
+static void scene_ridges(const Frame *f) { /* the sound drawn as a mountain range that moves away */
+    enum { ROWS = 18, PTS = 41 };
+    static float hist[ROWS][PTS], go;
+    int low[W];
+    for (go += f->dt * (7 + f->bass * 5); go >= 1; go -= 1) {
+        memmove(hist[1], hist[0], sizeof hist - sizeof hist[0]);
+        for (int i = 0; i < PTS; i++) { /* bass in the middle, highs at the sides */
+            float p = abs(i - PTS / 2) * .7f, w = p - (int)p;
+            float v = f->spec[(int)p] * (1 - w) + f->spec[(int)p + 1] * w;
+            hist[0][i] = (v * 20 + 4 * rnd()) * (1 - abs(i - PTS / 2) / (PTS * .5f)) + f->kick * 5 * rnd();
+        }
+    }
+    memset(cur, 0, sizeof cur);
+    for (int x = 0; x < W; x++) low[x] = H;
+    for (int r = 0; r < ROWS; r++) { /* near to far: whatever is behind a nearer ridge stays hidden */
+        float z = 1 + (r + go) * .05f, base = 79 - f->ty * 14 - (r + go) * 2.7f, rise = r ? 1 : go;
+        int v = byte(250 - (r + go) * 9), last = -1;
+        for (int x = 0; x < W; x++) {
+            float p = (x - W / 2 - f->tx * 50 / z) * z * .25f + PTS / 2, h;
+            if (p < 0 || p >= PTS - 1) continue;
+            int i = p;
+            h = hist[r][i] * (1 - p + i) + hist[r][i + 1] * (p - i);
+            int y = base - h * rise * 1.5f / z, to = last < 0 ? y : last;
+            last = y < 0 ? 0 : y;
+            int y0 = y < to ? y : to, y1 = y < to ? to : y;
+            for (int k = y0; k <= y1; k++) if (k < low[x]) plot(x, k, v);
+            if (y0 < low[x]) low[x] = y0 < 0 ? 0 : y0;
+        }
+    }
+}
+static void scene_aurora(const Frame *f) { /* curtains of light over mountains and a lake */
+    static const int shore = 66;
+    float sky[3][W], foot[3][W];
+    for (int c = 0; c < 3; c++)
+        for (int x = 0; x < W; x++) {
+            float p = x + f->tx * (20 + c * 12), t = f->t * (.5f + c * .17f);
+            float fold = sinf(p * .035f + t + c * 2) + .6f * sinf(p * .083f - t * 1.3f + c);
+            foot[c][x] = 40 - c * 9 + fold * 7 + f->ty * 14;
+            float glow = .5f + .5f * sinf(p * .026f - t * .8f + c * 2.4f);
+            float ray = .72f + .28f * sinf(p * .55f + fold * 5 + t * 3) * sinf(p * .21f - t * 2);
+            sky[c][x] = glow * ray * (105 + f->bass * 90 + f->kick * 55) * (1 - c * .16f);
+        }
+    for (int x = 0; x < W; x++) {
+        int hill = shore - 5 - 6 * fabsf(sinf(x * .031f + 1)) - 4 * fabsf(sinf(x * .083f)) - 1.5f * sinf(x * .31f);
+        for (int y = 0; y < shore; y++) {
+            if (y >= hill) { cur[y][x] = 0; continue; }
+            float v = 10 + y * .35f;
+            for (int c = 0; c < 3; c++) {
+                float up = foot[c][x] - y; /* a sharp lower edge, a long fade upwards */
+                v += sky[c][x] * (up < 0 ? clampf(1 + up * .22f, 0, 1) : 1 / (1 + up * up * .0035f));
+            }
+            cur[y][x] = byte(v);
+        }
+    }
+    for (int i = 0; i < 45; i++) { /* stars, only where the sky is dark */
+        int x = i * 67 % W, y = i * i * 13 % 50, v = 120 + sn[(int)(i * 40 + f->t * 90) & 255] / 2 + f->high * 80;
+        if (cur[y][x] > 4 && cur[y][x] < 90) cur[y][x] = byte(v);
+    }
+    for (int y = shore; y < H; y++) /* the lake */
+        for (int x = 0; x < W; x++) {
+            int u = x + sn[(int)(y * 34 + f->t * 120) & 255] * (y - shore + 3) / 700;
+            int v = shore - 1 - (y - shore) * 3;
+            cur[y][x] = cur[v < 0 ? 0 : v][u < 0 ? 0 : u >= W ? W - 1 : u] * 2 / 5 + 6;
+        }
+}
+
 static void (*const scenes[])(const Frame *) = {
-    scene_plasma, scene_tunnel, scene_echo, scene_stars, scene_fire, scene_kaleido, scene_blobs, scene_spectrum};
-static const char *scene_name[] = {"PLASMA", "TUNNEL", "ECHO", "STARS", "FIRE", "KALEIDOSCOPE", "BLOBS", "SPECTRUM"};
+    scene_plasma, scene_tunnel, scene_echo, scene_stars, scene_fire, scene_kaleido, scene_blobs, scene_spectrum,
+    scene_ridges, scene_aurora};
+static const char *scene_name[] = {"PLASMA", "TUNNEL", "ECHO", "STARS", "FIRE", "KALEIDOSCOPE", "BLOBS", "SPECTRUM",
+                                   "RIDGES", "AURORA"};
 
-enum { STROBE, INVERT, MIRROR, ZOOM, GLITCH, NFX };
-static const char *fx_name[] = {"STROBE", "INVERT", "MIRROR", "ZOOM", "GLITCH"};
+/* the first five are on A S D F G, the others on the same keys with ALT */
+enum { STROBE, INVERT, MIRROR, ZOOM, GLITCH, TRAILS, PIXELS, TILES, WAVES, CYCLE, NFX };
+static const char *fx_name[] = {"STROBE", "INVERT", "MIRROR", "ZOOM", "GLITCH", "TRAILS", "PIXELS", "TILES", "WAVES", "CYCLE"};
 
+/* src enlarged by z around the centre, smoothly; z < 1 shrinks it and leaves black around */
+static void scale(uint8_t dst[H][W], uint8_t src[H][W], float z) {
+    int step = 65536 / z;
+    for (int y = 0; y < H; y++) {
+        int v = (y - H / 2) * step + (H / 2 << 16), py = v >> 16, fy = v >> 8 & 255;
+        for (int x = 0; x < W; x++) {
+            int u = (x - W / 2) * step + (W / 2 << 16), px = u >> 16, fx = u >> 8 & 255;
+            if (px < 0 || py < 0 || px > W - 2 || py > H - 2) { dst[y][x] = 0; continue; }
+            int a = src[py][px] * (256 - fx) + src[py][px + 1] * fx;
+            int b = src[py + 1][px] * (256 - fx) + src[py + 1][px + 1] * fx;
+            dst[y][x] = (a * (256 - fy) + b * fy) >> 16;
+        }
+    }
+}
 static void effects(const int *on, const Frame *f, double t) {
     static double last_flash;
+    static uint8_t tmp[H][W], trail[H][W];
+    static float zoom = 1, wave, cycle;
     uint8_t *px = (uint8_t *)out;
     memcpy(out, cur, sizeof out);
-    if (on[ZOOM]) {
-        int z = 65536 / (2 + f->kick * 1.5f);
-        for (int y = 0; y < H; y++)
-            for (int x = 0; x < W; x++)
-                out[y][x] = cur[((y - H / 2) * z + (H / 2 << 16)) >> 16][((x - W / 2) * z + (W / 2 << 16)) >> 16];
+    zoom += ((on[ZOOM] ? 2.2f : 1) - zoom) * (1 - expf(-f->dt * 9)); /* glides in and out, so the eye can follow */
+    if (zoom > 1.02f) scale(out, cur, zoom * (1 + (on[ZOOM] ? f->kick * .12f : 0)));
+    if (on[WAVES]) {
+        wave = fmodf(wave + f->dt * 170, 256);
+        memcpy(tmp, out, sizeof tmp);
+        for (int y = 0; y < H; y++) {
+            int dx = sn[(int)(y * 6 + wave) & 255] * (7 + f->bass * 9) / 127;
+            for (int x = 0; x < W; x++) {
+                int dy = sn[(int)(x * 2 - wave) & 255] * 5 / 127, u = x + dx, v = y + dy;
+                u = u < 0 ? -u : u >= W ? 2 * W - 2 - u : u;
+                v = v < 0 ? -v : v >= H ? 2 * H - 2 - v : v;
+                out[y][x] = tmp[v][u];
+            }
+        }
     }
     if (on[MIRROR])
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++)
                 out[y][x] = out[y < H / 2 ? y : H - 1 - y][x < W / 2 ? x : W - 1 - x];
+    if (on[TILES]) { /* three by three, every other one flipped so the edges meet */
+        memcpy(tmp, out, sizeof tmp);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                int u = (x * 3 + 2 * W - W / 2 * 3 + W / 2) % (2 * W), v = (y * 3 + 2 * H - H / 2 * 3 + H / 2) % (2 * H);
+                out[y][x] = tmp[v < H ? v : 2 * H - 1 - v][u < W ? u : 2 * W - 1 - u];
+            }
+    }
     if (on[GLITCH])
         for (int n = 0; n < 7; n++) {
             uint8_t row[W];
@@ -454,6 +576,26 @@ static void effects(const int *on, const Frame *f, double t) {
                 for (int x = 0; x < W; x++) out[y][x] = row[(x + d) % W] + add;
             }
         }
+    if (on[TRAILS]) { /* what was there flies outwards and fades */
+        scale(tmp, trail, 1.035f + f->kick * .04f);
+        for (int i = 0; i < W * H; i++) {
+            int old = ((uint8_t *)tmp)[i] * 61 >> 6;
+            if (old > px[i]) px[i] = old;
+        }
+        memcpy(trail, out, sizeof trail);
+    } else memset(trail, 0, sizeof trail);
+    if (on[PIXELS]) {
+        int n = 8 + f->kick * 5;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                int u = x / n * n, v = y / n * n;
+                out[y][x] = out[v][u]; /* the corner of each block is read before anything changes it */
+            }
+    }
+    if (on[CYCLE]) { /* the colours run through the picture, up and back down the palette */
+        cycle = fmodf(cycle + f->dt * (70 + f->mid * 90), 512);
+        for (int i = 0; i < W * H; i++) { int v = (px[i] + (int)cycle) & 511; px[i] = v > 255 ? 511 - v : v; }
+    }
     if (on[INVERT])
         for (int i = 0; i < W * H; i++) px[i] = 255 - px[i];
     if (on[STROBE]) { /* never more than 3 flashes a second */
@@ -482,16 +624,70 @@ static void dim(int x0, int y0, int x1, int y1) {
     for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++) screen[y][x] = screen[y][x] >> 2 & 0x39E7;
 }
-static void draw_help(void) {
-    static const char *l[] = {
-        "VISUALS", "1 2 3 4  plasma, tunnel, echo, stars", "5 6 7 8  fire, kaleidoscope, blobs, spectrum",
-        "A S D    hold: strobe, invert, mirror", "F G      hold: zoom, glitch",
-        "P        next palette", "SPACE    tap the tempo", "ARROWS   move the picture",
-        "T        tilt on/off, and re-centre", "M        microphone on/off",
-        "BACKSP.  hold 3 seconds: reset everything", "H        close help       ESC  quit",
-        "Strobe flashes up to 3 times a second."};
-    dim(0, 0, SW, SH);
-    for (int i = 0; i < 13; i++) text(20, 7 + i * 12, l[i], i == 12 ? 0xFE60 : i ? 0xFFFF : 0x27FD);
+#define CYAN 0x27FD
+#define YELLOW 0xFE60
+#define GREY 0xAD55
+static void title(int x, int y, const char *s, uint16_t c) { /* twice the size */
+    for (; *s; s++, x += 12)
+        for (int r = 0; r < FH * 2; r++)
+            for (int b = 0; b < 12; b++)
+                if (font[*s - 32][r / 2] & 128 >> b / 2) screen[y + r][x + b] = c;
+}
+static int keycap(int x, int y, const char *s) { /* returns where the text after it goes */
+    int w = strlen(s) * 6 + 7;
+    for (int r = -1; r < FH + 1; r++)
+        for (int c = 0; c < w; c++)
+            if ((r > -1 && r < FH) || (c && c < w - 1)) screen[y + r][x + c] = CYAN;
+    text(x + 4, y, s, 0);
+    return x + w + 6;
+}
+#define PAGES 4
+static void draw_help(int page) {
+    static const char *name[PAGES] = {"SCENES", "EFFECTS", "COLOURS & MOVES", "SOUND & MORE"};
+    static const char *scene_key[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
+    static const char *fx_key[] = {"A", "S", "D", "F", "G"};
+    static const struct { const char *key, *what; } list[2][5] = {
+        {{"P", "next palette"}, {"SHIFT + P", "random colours"}, {"Z X C V", "move left, down, right, up"},
+         {"T", "tilt on or off, and re-centre"}},
+        {{"SPACE", "tap the tempo, for quiet rooms"}, {"M", "microphone on or off"},
+         {"BACKSPACE", "all effects off"}, {"BACKSPACE 3 s", "reset everything"}, {"ESC", "quit"}}};
+    char n[24];
+    dim(0, 0, SW, SH); dim(0, 0, SW, SH);
+    title(10, 5, name[page], 0xFFFF);
+    snprintf(n, sizeof n, "%d/%d", page + 1, PAGES);
+    text(SW - 28, 11, n, GREY);
+    if (page == 0)
+        for (int i = 0; i < 10; i++) text(keycap(22 + i / 5 * 150, 39 + i % 5 * 21, scene_key[i]), 39 + i % 5 * 21, scene_name[i], 0xFFFF);
+    else if (page == 1) {
+        text(70, 34, "HOLD", CYAN); text(190, 34, "ALT + HOLD", CYAN);
+        for (int i = 0; i < 5; i++) {
+            int y = 50 + i * 16;
+            keycap(22, y, fx_key[i]);
+            text(70, y, fx_name[i], i == STROBE ? YELLOW : 0xFFFF); text(190, y, fx_name[i + 5], 0xFFFF);
+        }
+        text(keycap(22, 134, "FN"), 134, "+ key: stays on, again: off", 0xFFFF);
+        text(226, 134, "flashing light", YELLOW);
+    } else
+        for (int i = 0; i < 5 && list[page - 2][i].key; i++) {
+            keycap(22, 39 + i * 21, list[page - 2][i].key);
+            text(122, 39 + i * 21, list[page - 2][i].what, 0xFFFF);
+        }
+    text(10, SH - 15, "< Z", page ? CYAN : 0x4208); text(34, SH - 15, "page", GREY);
+    text(64, SH - 15, "C >", page < PAGES - 1 ? CYAN : 0x4208);
+    text(SW - 58, SH - 15, "H", CYAN); text(SW - 46, SH - 15, "close", GREY);
+}
+
+/* Which effect key is this? FN turns A S D F into volume and arrow keys, see the keyboard's FN layer. */
+static int effect_key(int code, int fn) {
+    switch (code) {
+    case KEY_A: case KEY_MUTE: return 0;
+    case KEY_S: case KEY_VOLUMEDOWN: return 1;
+    case KEY_D: case KEY_VOLUMEUP: return 2;
+    case KEY_F: return 3;
+    case KEY_UP: return fn ? 3 : -1;
+    case KEY_G: return 4;
+    }
+    return -1;
 }
 
 /* ---------- main ---------- */
@@ -519,7 +715,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "unexpected screen: %ux%u, %u bit\n", vi.xres, vi.yres, vi.bits_per_pixel);
         return 1;
     }
-    int kb = open(input, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int kb = open(input, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (kb < 0) { perror(input); return 1; }
     if (grab && ioctl(kb, EVIOCGRAB, 1)) perror("grab");
     int have_saved = pread(fb, saved, sizeof saved, 0) == sizeof saved;
@@ -527,20 +723,20 @@ int main(int argc, char **argv) {
     srand(time(NULL));
     make_tables();
     int palette = 0;
-    make_palette(palette);
+    make_palette(pal_stop[palette]);
     pthread_t th;
     mic_start();
     if (!pthread_create(&th, NULL, imu_thread, NULL)) pthread_detach(th);
 
-    int scene = 0, help = 0, mic_on = 1, tilt_on = 1, have_zero = 0, beats = 0;
-    int fx[NFX] = {0}, arrow[4] = {0};
+    int scene = 0, help = 0, page = 0, mic_on = 1, tilt_on = 1, have_zero = 0, beats = 0, shift = 0;
+    int held[NFX] = {0}, lock_on[NFX] = {0}, fx[NFX], alt = 0, fn = 0, arrow[4] = {0};
     float zero[2] = {0}, ax = 0, ay = 0, period = .5f;
     double start = now(), last = start, next = start, last_tap = 0, beat0 = start, msg_until = start + 4, heard = -10;
     double st_t = start, st_work = 0, st_write = 0;
     int st_n = 0;
     double panic = 0; /* since when BACKSPACE is held */
     long beat_n = -1;
-    char msg[48] = "VISUALS    H = help";
+    char msg[96] = "FOSFENE    H = help";
     Frame f = {0};
 #define SAY(...) do { snprintf(msg, sizeof msg, __VA_ARGS__); msg_until = t + 1.5; } while (0)
 
@@ -555,31 +751,67 @@ int main(int argc, char **argv) {
         while ((r = read(kb, &ev, sizeof ev)) == sizeof ev) {
             if (ev.type != EV_KEY || ev.value == 2) continue;
             int down = ev.value;
+            int e = effect_key(ev.code, fn);
+            if (e >= 0) {
+                if (!down) { held[e] = held[e + 5] = 0; if (ev.code == KEY_UP) arrow[2] = 0; continue; }
+                if (alt) e += 5;
+                if (!fn && (ev.code == KEY_A || ev.code == KEY_S || ev.code == KEY_D || ev.code == KEY_F || ev.code == KEY_G)) {
+                    held[e] = 1; SAY("%s", fx_name[e]); continue;
+                }
+                lock_on[e] = !lock_on[e];
+                int n = snprintf(msg, sizeof msg, "ON:");
+                for (int i = 0; i < NFX; i++)
+                    if (lock_on[i] && n < (int)sizeof msg) n += snprintf(msg + n, sizeof msg - n, " %s", fx_name[i]);
+                if (n == 3) snprintf(msg, sizeof msg, "%s OFF", fx_name[e]);
+                msg_until = t + 1.5;
+                continue;
+            }
+            if (help && down) { /* turning its pages; a release still goes on, so no arrow stays stuck */
+                if (ev.code == KEY_RIGHT || ev.code == KEY_C) { page += page < PAGES - 1; continue; }
+                if (ev.code == KEY_LEFT || ev.code == KEY_Z) { page -= page > 0; continue; }
+                if (ev.code == KEY_ESC) { help = 0; continue; }
+            }
             switch (ev.code) { /* keys to hold */
-            case KEY_A: fx[STROBE] = down; if (down) SAY("%s", fx_name[STROBE]); continue;
-            case KEY_S: fx[INVERT] = down; if (down) SAY("%s", fx_name[INVERT]); continue;
-            case KEY_D: fx[MIRROR] = down; if (down) SAY("%s", fx_name[MIRROR]); continue;
-            case KEY_F: fx[ZOOM] = down; if (down) SAY("%s", fx_name[ZOOM]); continue;
-            case KEY_G: fx[GLITCH] = down; if (down) SAY("%s", fx_name[GLITCH]); continue;
-            case KEY_LEFT: arrow[0] = down; continue;
-            case KEY_RIGHT: arrow[1] = down; continue;
-            case KEY_UP: arrow[2] = down; continue;
-            case KEY_DOWN: arrow[3] = down; continue;
-            case KEY_BACKSPACE: panic = down ? t : 0; continue;
+            case KEY_DVD: /* FN. Its keys also set the volume in the launcher: keep them to ourselves meanwhile */
+                fn = down;
+                if (!grab) ioctl(kb, EVIOCGRAB, down);
+                continue;
+            case KEY_LEFTALT: alt = down; continue;
+            case KEY_LEFT: case KEY_Z: arrow[0] = down; continue;
+            case KEY_RIGHT: case KEY_C: arrow[1] = down; continue;
+            case KEY_UP: case KEY_V: arrow[2] = down; continue;
+            case KEY_DOWN: case KEY_X: arrow[3] = down; continue;
+            case KEY_LEFTSHIFT: case KEY_RIGHTSHIFT: shift = down; continue;
+            case KEY_BACKSPACE:
+                panic = down ? t : 0;
+                if (down) { memset(lock_on, 0, sizeof lock_on); SAY("ALL EFFECTS OFF"); }
+                continue;
             }
             if (!down) continue;
             switch (ev.code) {
             case KEY_ESC: quit = 1; break;
             case KEY_1: case KEY_2: case KEY_3: case KEY_4: case KEY_5: case KEY_6: case KEY_7: case KEY_8:
-                scene = ev.code - KEY_1; SAY("%d %s", scene + 1, scene_name[scene]); break;
-            case KEY_P: palette = (palette + 1) % NPAL; make_palette(palette); SAY("COLOURS: %s", pal_name[palette]); break;
-            case KEY_HELP: case KEY_H: help = !help; break;
+            case KEY_9: case KEY_0:
+                scene = ev.code - KEY_1; SAY("%d %s", (scene + 1) % 10, scene_name[scene]); break;
+            case KEY_P:
+                if (shift) { random_palette(); SAY("COLOURS: RANDOM"); break; }
+                palette = (palette + 1) % NPAL; make_palette(pal_stop[palette]);
+                SAY("COLOURS: %s", pal_name[palette]); break;
+            case KEY_HELP: case KEY_H: help = !help; page = 0; break;
             case KEY_M: mic_on = !mic_on;
                 if (mic_on) mic_start(); else mic_stop();
                 SAY("MICROPHONE %s", mic_on ? "ON" : "OFF"); break;
             case KEY_T:
                 tilt_on = !tilt_on; have_zero = 0; ax = ay = 0;
                 if (acc_ok) SAY("TILT %s", tilt_on ? "ON" : "OFF"); else SAY("NO TILT SENSOR");
+                break;
+            case KEY_BRIGHTNESSUP: case KEY_BRIGHTNESSDOWN: /* FN keys too, but the launcher's: hand them back */
+                if (fn && !grab && !ioctl(kb, EVIOCGRAB, 0)) {
+                    struct input_event back[4] = {{.type = EV_KEY, .code = ev.code, .value = 0}, {.type = EV_SYN},
+                                                  {.type = EV_KEY, .code = ev.code, .value = 1}, {.type = EV_SYN}};
+                    if (write(kb, back, sizeof back) < 0) perror("brightness key");
+                    ioctl(kb, EVIOCGRAB, 1);
+                }
                 break;
             case KEY_SPACE:
                 if (t - last_tap > .25 && t - last_tap < 1.5) {
@@ -595,8 +827,8 @@ int main(int argc, char **argv) {
         if (panic && t - panic >= PANIC) { /* back to how it starts */
             panic = 0;
             scene = palette = help = 0;
-            make_palette(0);
-            memset(fx, 0, sizeof fx); memset(arrow, 0, sizeof arrow); memset(cur, 0, sizeof cur);
+            make_palette(pal_stop[0]);
+            memset(held, 0, sizeof held); memset(lock_on, 0, sizeof lock_on); memset(arrow, 0, sizeof arrow); memset(cur, 0, sizeof cur);
             ax = ay = 0; tilt_on = 1; have_zero = 0;
             period = .5f; beat0 = t; last_tap = 0; beat_n = -1;
             if (!mic_on) { mic_on = 1; mic_start(); }
@@ -651,6 +883,7 @@ int main(int argc, char **argv) {
         f.ty += (clampf(ty, -1, 1) - f.ty) * k;
 
         scenes[scene](&f);
+        for (int i = 0; i < NFX; i++) fx[i] = held[i] || lock_on[i];
         effects(fx, &f, t);
         blit();
         if (panic && t - panic > .3) {
@@ -659,7 +892,7 @@ int main(int argc, char **argv) {
             text(8, SH - 17, "HOLD TO RESET EVERYTHING", 0xFFFF);
             for (int y = SH - 4; y < SH; y++)
                 for (int x = 0; x < w && x < SW; x++) screen[y][x] = 0xFE60;
-        } else if (help) draw_help();
+        } else if (help) draw_help(page);
         else if (t < msg_until) {
             dim(0, SH - 18, SW, SH);
             text(8, SH - 15, msg, 0xFFFF);
@@ -670,9 +903,11 @@ int main(int argc, char **argv) {
 
         st_work += w0 - t; st_write += w1 - w0; st_n++;
         if (stats && w1 - st_t > 2) {
-            fprintf(stderr, "beats %d fps %.1f draw %.1fms write %.1fms | %s rms %.0f bass %.2f mid %.2f high %.2f | tilt %.2f %.2f | scene %d pal %d tempo %.0f\n",
+            char on[NFX + 1] = {0};
+            for (int i = 0; i < NFX; i++) on[i] = '0' + fx[i];
+            fprintf(stderr, "beats %d fps %.1f draw %.1fms write %.1fms | %s rms %.0f bass %.2f mid %.2f high %.2f | tilt %.2f %.2f | scene %d pal %d tempo %.0f fx %s\n",
                     beats, st_n / (w1 - st_t), st_work * 1000 / st_n, st_write * 1000 / st_n, live ? "MIC" : "INTERNAL",
-                    rms, f.bass, f.mid, f.high, f.tx, f.ty, scene + 1, palette, 60 / period);
+                    rms, f.bass, f.mid, f.high, f.tx, f.ty, scene + 1, palette, 60 / period, on);
             st_t = w1; st_work = st_write = 0; st_n = 0;
         }
         next += 1.0 / FPS;
