@@ -16,13 +16,18 @@ def mics(): return subprocess.run(["pgrep", "-c", "-P", str(p.pid), "arecord"], 
 def check(what, ok): print("ok  " if ok else "FAIL", what, flush=True)
 before = grab()
 log = open(out + "/stats.log", "w+")
+os.environ["XDG_DATA_HOME"] = out + "/data" # not the real sequences
 p = subprocess.Popen([prog, "--stats", "--input", fifo], stderr=log)
 def state(): return open(out + "/stats.log").read().splitlines()[-1]
 time.sleep(1.5); shot("start"); check("microphone runs", mics() == "1")
 for n, s in (("N1", "plasma"), ("N2", "tunnel"), ("N3", "echo"), ("N4", "stars"),
              ("N5", "fire"), ("N6", "kaleidoscope"), ("N7", "blobs"), ("N8", "spectrum"), ("N9", "ridges"), ("N0", "aurora")):
     tap(n); time.sleep(2.5); shot(s)
-tap("H"); time.sleep(.3); shot("help"); tap("C"); time.sleep(.2); shot("help2"); tap("RIGHT"); time.sleep(.2); shot("help3"); tap("C"); time.sleep(.2); shot("help4"); tap("HELP"); time.sleep(.2)
+for n, s in (("N1", "orbit"), ("N2", "solids"), ("N3", "rain"), ("N4", "drops"), ("N5", "cells"),
+             ("N6", "flow"), ("N7", "scope"), ("N8", "city"), ("N9", "fractal"), ("N0", "storm")):
+    key("ALT", 1); tap(n); key("ALT", 0); time.sleep(2.5); shot(s)
+check("ALT + 0 picks the twentieth scene", "scene 20 " in state())
+tap("H"); time.sleep(.3); shot("help"); tap("C"); time.sleep(.2); shot("help2"); tap("RIGHT"); time.sleep(.2); shot("help3"); tap("C"); time.sleep(.2); shot("help4"); tap("C"); time.sleep(.2); shot("help5"); tap("C"); time.sleep(.2); shot("help6"); tap("C"); time.sleep(.2); shot("help7"); tap("HELP"); time.sleep(.2)
 tap("N2"); tap("P")
 for k, s in (("A", "strobe"), ("S", "invert"), ("F", "zoom")):
     key(k, 1); time.sleep(.6); shot(s); key(k, 0); time.sleep(.2)
